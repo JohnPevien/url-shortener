@@ -1,6 +1,8 @@
 import { headers, cookies } from 'next/headers';
 import { notFound } from 'next/navigation';
+import Link from 'next/link';
 import { db } from '@/lib/db';
+import { tokenMatches } from '@/lib/admin-token';
 import { links } from '@/lib/schema';
 import { desc } from 'drizzle-orm';
 import {
@@ -17,21 +19,38 @@ import { CreateLinkDialog } from './_components/create-link-dialog';
 
 export const revalidate = 0; // Disable caching for the admin dashboard
 
-export default async function AdminDashboard() {
+export default async function AdminDashboard({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string | string[] }>;
+}) {
   // Defense in depth: middleware gates /admin, but re-check here so the
   // dashboard never renders without the env-configured admin token.
   const adminToken = process.env.ADMIN_TOKEN;
   const headerStore = await headers();
   const cookieStore = await cookies();
-  if (
-    !adminToken ||
-    (headerStore.get('x-admin-token') !== adminToken &&
-      cookieStore.get('admin_token')?.value !== adminToken)
-  ) {
+  const headerMatches = tokenMatches(headerStore.get('x-admin-token'), adminToken);
+  const cookieMatches = tokenMatches(cookieStore.get('admin_token')?.value, adminToken);
+  if (!headerMatches && !cookieMatches) {
     notFound();
   }
-  // Fetch links from Turso database, ordering by latest first
-  const allLinks = await db.select().from(links).orderBy(desc(links.createdAt));
+  // Server-side paging: 50 per page via ?page=, ordered by createdAt desc
+  // with the unique slug as a stable tie-breaker. Fetch one extra row
+  // (51) to know whether a next page exists without a count query.
+  // Invalid page values fall back to page 1.
+  const PAGE_SIZE = 50;
+  const rawPageParam = (await searchParams).page;
+  const rawPage = Array.isArray(rawPageParam) ? rawPageParam[0] : rawPageParam;
+  const parsedPage = Number(rawPage);
+  const page = Number.isInteger(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+  const rows = await db
+    .select()
+    .from(links)
+    .orderBy(desc(links.createdAt), desc(links.slug))
+    .limit(PAGE_SIZE + 1)
+    .offset((page - 1) * PAGE_SIZE);
+  const hasNextPage = rows.length > PAGE_SIZE;
+  const pageLinks = rows.slice(0, PAGE_SIZE);
 
   return (
     <>
@@ -56,14 +75,14 @@ export default async function AdminDashboard() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {allLinks.length === 0 ? (
+            {pageLinks.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={4} className="h-24 text-center">
                   No links found. Create one to get started.
                 </TableCell>
               </TableRow>
             ) : (
-              allLinks.map((link) => (
+              pageLinks.map((link) => (
                 <TableRow key={link.slug}>
                   <TableCell className="font-medium max-w-[150px]">
                     <div className="flex items-center gap-2">
@@ -100,6 +119,28 @@ export default async function AdminDashboard() {
             )}
           </TableBody>
         </Table>
+      </div>
+
+      <div className="mt-4 flex items-center justify-between">
+        {page > 1 ? (
+          <Button asChild variant="outline">
+            <Link href={`/admin?page=${page - 1}`}>Previous</Link>
+          </Button>
+        ) : (
+          <Button variant="outline" disabled>
+            Previous
+          </Button>
+        )}
+        <span className="text-sm text-muted-foreground">Page {page}</span>
+        {hasNextPage ? (
+          <Button asChild variant="outline">
+            <Link href={`/admin?page=${page + 1}`}>Next</Link>
+          </Button>
+        ) : (
+          <Button variant="outline" disabled>
+            Next
+          </Button>
+        )}
       </div>
     </>
   );

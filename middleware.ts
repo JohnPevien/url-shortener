@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { createClient } from '@libsql/client/web';
+import { tokenMatches } from '@/lib/admin-token';
 
 const turso = createClient({
   url: process.env.TURSO_DATABASE_URL!,
@@ -21,9 +22,11 @@ function isHttpUrl(value: unknown): value is string {
 function isAdminAuthorized(req: NextRequest): boolean {
   const token = process.env.ADMIN_TOKEN;
   if (!token) return false;
-  const header = req.headers.get('x-admin-token');
-  const cookie = req.cookies.get('admin_token')?.value;
-  return header === token || cookie === token;
+  // Evaluate both channels before combining so a header match does not
+  // short-circuit past the cookie comparison.
+  const headerMatches = tokenMatches(req.headers.get('x-admin-token'), token);
+  const cookieMatches = tokenMatches(req.cookies.get('admin_token')?.value, token);
+  return headerMatches || cookieMatches;
 }
 
 export async function middleware(req: NextRequest) {
